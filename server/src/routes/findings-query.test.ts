@@ -46,4 +46,35 @@ describe('buildFindingsQuery', () => {
     const { sql } = buildFindingsQuery({ sort: 'confidence', order: 'asc' })
     expect(sql).toContain('f.confidence ASC')
   })
+
+  it('uses a unique id tiebreaker so pagination is deterministic', () => {
+    for (const sort of [undefined, 'confidence', 'priority'] as const) {
+      for (const order of [undefined, 'asc', 'desc'] as const) {
+        const { sql } = buildFindingsQuery({ sort, order })
+        // Final ORDER BY term must be the unique primary key, never a
+        // non-unique column such as created_at alone.
+        expect(sql).toMatch(/ORDER BY .*, f\.id (ASC|DESC) LIMIT \$/)
+      }
+    }
+  })
+
+  it('defaults unknown archived modes to active instead of leaking archived rows', () => {
+    const { sql } = buildFindingsQuery({ archived: 'bogus' as never })
+    expect(sql).toContain('f.archived = false')
+    expect(buildFindingsQuery({ archived: 'all' }).sql).not.toContain('f.archived =')
+    expect(buildFindingsQuery({ archived: 'archived' }).sql).toContain('f.archived = true')
+  })
+
+  it('passes only filter params to the count query (no LIMIT/OFFSET placeholders)', () => {
+    const { countSql, params, countParams } = buildFindingsQuery({
+      status: 'unread',
+      priority: 'high',
+      page: 3,
+      page_size: 10,
+    })
+    // sql has $1, $2 for filters + $3/$4 for limit/offset; countSql only $1/$2.
+    expect(params).toHaveLength(4)
+    expect(countParams).toEqual([params[0], params[1]])
+    expect(Math.max(...[...countSql.matchAll(/\$(\d+)/g)].map((m) => Number(m[1])))).toBe(2)
+  })
 })

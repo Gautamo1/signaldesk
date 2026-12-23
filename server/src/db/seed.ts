@@ -188,7 +188,8 @@ export async function seedIfEmpty(): Promise<void> {
     // Sources
     const sourceIds: Record<string, string> = {}
     for (const s of SOURCES_SEED) {
-      const checkedAgoMin = rand(5, Math.max(6, s.interval * 0.8))
+      // make_interval(mins => ...) takes an integer — never pass a float.
+      const checkedAgoMin = Math.round(rand(5, Math.max(6, s.interval * 0.8)))
       const row = await client.query(
         `INSERT INTO sources (url, url_key, display_name, category, check_interval_min, enabled, last_checked_at, last_status, notes)
          VALUES ($1,$2,$3,$4,$5,true, now() - make_interval(mins => $6), 'ok', $7) RETURNING id`,

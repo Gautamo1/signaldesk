@@ -50,7 +50,7 @@ statsRouter.get(
 
     const [alertFindings, alertSources] = await Promise.all([
       q<{ id: string; title: string; created_at: string; source_name: string | null }>(
-        `SELECT id, title, priority, created_at, s.display_name AS source_name
+        `SELECT f.id, f.title, f.priority, f.created_at, s.display_name AS source_name
          FROM findings f LEFT JOIN sources s ON s.id = f.source_id
          WHERE f.archived = false AND f.status = 'unread' AND f.priority IN ('high','critical')
          ORDER BY CASE f.priority WHEN 'critical' THEN 0 ELSE 1 END, f.created_at DESC LIMIT 4`,

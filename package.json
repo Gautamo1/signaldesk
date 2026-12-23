@@ -5,7 +5,7 @@
   "type": "module",
   "description": "SignalDesk — research operations console: monitor sources, triage findings, produce briefs.",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "scripts": {
     "dev": "concurrently -k -n api,web -c yellow,cyan \"npm:dev:server\" \"npm:dev:client\"",
@@ -16,6 +16,7 @@
     "build:client": "vite build",
     "start": "node server/dist/index.js",
     "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "typecheck": "tsc -p client/tsconfig.json --noEmit && tsc -p server/tsconfig.json --noEmit"
   },
   "dependencies": {
@@ -23,14 +24,18 @@
     "@fontsource-variable/jetbrains-mono": "^5.2.5",
     "@tanstack/react-query": "^5.81.0",
     "dotenv": "^16.4.5",
-    "express": "^4.21.2",
+    "express": "^4.22.3",
     "pg": "^8.16.3",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "react-router-dom": "^6.30.1",
+    "react-router-dom": "^7.18.8",
     "recharts": "^2.15.3",
-    "zod": "^3.25.76",
+    "zod": "^4.6.7",
     "zustand": "^5.0.5"
+  },
+  "overrides": {
+    "body-parser": "^1.20.9",
+    "qs": "^6.16.3"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.11",
@@ -44,7 +49,7 @@
     "tailwindcss": "^4.1.11",
     "tsx": "^4.20.3",
     "typescript": "^5.8.3",
-    "vite": "^6.3.5",
-    "vitest": "^3.2.4"
+    "vite": "^6.4.6",
+    "vitest": "^5.1.2"
   }
 }
