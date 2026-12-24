@@ -1,4 +1,5 @@
 # SignalDesk
+**Portfolio:** [gautamo1.github.io](https://gautamo1.github.io) — case studies, architecture diagrams and verification notes.
 
 A research-operations console: track sources, triage an evidence inbox, organise projects, and produce structured research briefs — in a dense, terminal-inspired interface.
 
