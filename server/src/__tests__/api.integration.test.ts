@@ -3,6 +3,7 @@ import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Pool } from 'pg'
 import type { Express } from 'express'
+import { assertDisposableTestDatabase } from './testDbGuard.js'
 
 /**
  * Database-backed API integration tests.
@@ -13,6 +14,7 @@ import type { Express } from 'express'
  * works for contributors without Postgres.
  */
 const testDbUrl = process.env.TEST_DATABASE_URL
+if (testDbUrl) assertDisposableTestDatabase(testDbUrl)
 
 describe.skipIf(!testDbUrl)('API integration (real PostgreSQL)', () => {
   let pool: Pool

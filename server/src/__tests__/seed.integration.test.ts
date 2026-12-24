@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Pool } from 'pg'
+import { assertDisposableTestDatabase } from './testDbGuard.js'
 
 /**
  * Verifies the first-run seed path against a disposable PostgreSQL database.
  * Skipped unless TEST_DATABASE_URL is set. Truncates application tables.
  */
 const testDbUrl = process.env.TEST_DATABASE_URL
+if (testDbUrl) assertDisposableTestDatabase(testDbUrl)
 
 describe.skipIf(!testDbUrl)('seedIfEmpty integration (real PostgreSQL)', () => {
   let pool: Pool

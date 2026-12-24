@@ -59,11 +59,16 @@ npm run build           # compile server + bundle client
 To run integration tests locally against a scratch database:
 
 ```bash
-export TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/signaldesk_test
+# Using the bundled docker-compose database (adds a scratch test DB next to `signaldesk`)
+docker compose up -d db
+docker compose exec db createdb -U signaldesk signaldesk_test
+export TEST_DATABASE_URL=postgresql://signaldesk:signaldesk@localhost:5432/signaldesk_test
 npm run test:integration
 ```
 
-The integration suite truncates application tables before each test — **never point it at a database whose data you care about.**
+If you use your own PostgreSQL instance, point `TEST_DATABASE_URL` at a disposable database with `_test` in its name.
+
+The integration suite truncates application tables before each test — **never point it at a database whose data you care about.** As a safeguard, the suite refuses to start unless the database name includes a test marker such as `_test` (e.g. `signaldesk_test`).
 
 ## Features
 
