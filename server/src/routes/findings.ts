@@ -44,8 +44,8 @@ findingsRouter.get(
       page: g('page') ? Number(g('page')) : 1,
       page_size: g('page_size') ? Number(g('page_size')) : 25,
     }
-    const { sql, countSql, params } = buildFindingsQuery(filter)
-    const [items, totalRow] = await Promise.all([q(sql, params), qOne<{ total: number }>(countSql, params)])
+    const { sql, countSql, params, countParams } = buildFindingsQuery(filter)
+    const [items, totalRow] = await Promise.all([q(sql, params), qOne<{ total: number }>(countSql, countParams)])
     const page = Math.max(1, filter.page ?? 1)
     const pageSize = Math.min(100, Math.max(1, filter.page_size ?? 25))
     res.json({ items, total: totalRow?.total ?? 0, page, pages: Math.max(1, Math.ceil((totalRow?.total ?? 0) / pageSize)), page_size: pageSize })

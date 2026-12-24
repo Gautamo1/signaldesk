@@ -17,18 +17,36 @@ const SOURCE_CATEGORIES = [
   'other',
 ] as const
 
-/** Normalize a URL for duplicate detection: lowercase host, no trailing slash, no default port. */
+/**
+ * Normalize a URL for duplicate detection: lowercase host, no trailing slash,
+ * no default port. WHATWG URL already drops the default port for http/https.
+ */
 export function normalizeUrl(raw: string): string {
   const u = new URL(raw.trim())
-  const isDefaultPort = (u.protocol === 'https:' && u.port === '443') || (u.protocol === 'http:' && u.port === '80')
-  const host = isDefaultPort ? u.hostname.toLowerCase() : `${u.hostname.toLowerCase()}:${u.port}`
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new Error('Only http(s) URLs are supported')
+  }
+  const host = `${u.hostname.toLowerCase()}${u.port ? `:${u.port}` : ''}`
   const path = u.pathname.replace(/\/+$/, '') || ''
   return `${u.protocol}//${host}${path}${u.search}`
 }
 
+const httpUrl = z
+  .string()
+  .trim()
+  .url('Must be a valid http(s) URL')
+  .refine((value) => {
+    try {
+      const protocol = new URL(value).protocol
+      return protocol === 'http:' || protocol === 'https:'
+    } catch {
+      return false
+    }
+  }, 'URL must use http:// or https://')
+
 const sourceSchema = z.object({
   display_name: z.string().trim().min(2, 'Display name must be at least 2 characters').max(120),
-  url: z.string().url('Must be a valid http(s) URL'),
+  url: httpUrl,
   category: z.enum(SOURCE_CATEGORIES).default('other'),
   check_interval_min: z.number().int().min(1).max(1440).default(60),
   enabled: z.boolean().default(true),
