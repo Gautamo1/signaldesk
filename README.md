@@ -1,41 +1,127 @@
 # SignalDesk
-**Portfolio:** [gautamo1.github.io](https://gautamo1.github.io) — case studies, architecture diagrams and verification notes.
 
-A research-operations console: track sources, triage an evidence inbox, organise projects, and produce structured research briefs — in a dense, terminal-inspired interface.
+**Portfolio:** [gautamo1.github.io](https://gautamo1.github.io) · **Screenshots:** [`docs/screenshots/`](docs/screenshots/)
 
-> **Scope and boundaries (read first)**
-> - **Single-user demo, no authentication.** Every route is unauthenticated. The server binds to `127.0.0.1` by default and refuses to bind to a non-loopback interface unless you explicitly opt in (`ALLOW_UNAUTHENTICATED_BIND=true`). Put it behind an authenticating reverse proxy before exposing it to anyone else, or keep it local.
-> - **Monitoring is simulated.** The background monitor generates synthetic findings from template pools (`server/src/sim/templates.ts`) and records them in the database. **It makes no outbound network requests** and does not scrape the configured source URLs; URLs are reference metadata only. The UI labels this as a simulated feed.
-> - **Seeded content is fictional.** The demo research world (projects, sources, findings, briefs) is synthetic sample data.
+SignalDesk is a local research-operations console: it monitors a set of sources, collects the resulting findings in a triage inbox, lets you group evidence into research projects, and turns that evidence into structured briefs — all in one dense, terminal-inspired interface.
+
+**The problem it addresses.** Research work tends to spread across browser tabs, bookmarks and ad-hoc notes: a source changes, a finding sits untriaged, and a brief is assembled by copying references from three different places. SignalDesk puts the whole loop — monitor, triage, project, write — in one place over a single relational model.
+
+**What makes it technically interesting.** It is a full-stack TypeScript application with a typed client/server contract, a PostgreSQL schema with migrations and seeds, a pure query builder that keeps filter/sort/pagination logic testable, deterministic pagination with tie-broken ordering, optimistic-concurrency protection for brief edits, and integration tests that run the real Express app against a real PostgreSQL database. The monitoring feed is deliberately simulated and labelled as such in the UI; no scraping or external integrations are pretended.
+
+**Scope and boundaries**
+
+- **Single-user demo, no authentication.** Every route is unauthenticated. The server binds to `127.0.0.1` by default and refuses a non-loopback interface unless you explicitly opt in with `ALLOW_UNAUTHENTICATED_BIND=true`. Put it behind an authenticating reverse proxy before exposing it to anyone else, or keep it local.
+- **Monitoring is simulated.** The background monitor generates synthetic findings from template pools (`server/src/sim/templates.ts`) every 20 seconds and records them in the database. It makes **no outbound network requests** and does not scrape the configured source URLs; those URLs are reference metadata only. The UI status bar reads “SIMULATED FEED”.
+- **Seeded content is fictional.** The demo research world (projects, sources, findings, briefs) is synthetic sample data.
 
 ## Stack
 
-| Layer    | Technology                                                                 |
-| -------- | -------------------------------------------------------------------------- |
-| Client   | React 19 · TypeScript · Vite 6 · Tailwind CSS v4 · TanStack Query · Recharts · Zustand · React Router 7 |
-| Server   | Node 22+ · Express 4 · zod 4                                                |
-| Database | PostgreSQL 16+ (local: Docker Compose; CI: postgres service container)      |
-| Deploy   | Single service — Express serves the built SPA **and** the JSON API          |
+| Layer | Technology |
+| --- | --- |
+| Client | React 19, TypeScript, Vite 6, Tailwind CSS v4, TanStack Query, Recharts, Zustand, React Router 7 |
+| Server | Node 22+, Express 4, zod 4 |
+| Database | PostgreSQL 16+ (local: Docker Compose; CI: PostgreSQL service container) |
+| Deploy | Single service — Express serves the built SPA **and** the JSON API |
 
-## Quick start (local)
+## Features
 
-Requirements: Node 22.12+ (required by the Vitest 5 dev toolchain), npm, and PostgreSQL 16+ (Docker Compose file included).
+- **Command Center** — KPI tiles with sparklines, a 14-day findings trend, category breakdown, priority alerts, an activity timeline and a project overview.
+- **Projects** — create, edit and delete projects with tags, status, priority and source assignment. Tabs for Overview, Findings, Briefs and Sources. Deleting a project keeps its findings and briefs and leaves them unassigned.
+- **Evidence Inbox** — debounced search and filters synced to the URL; a paginated table (cards on mobile); `J`/`K`/`Enter`/`X`/`M`/`R` keyboard triage; a detail drawer with inline project assignment, priority changes, review/archive with undo, and a source link. Ordering is deterministic via a primary-key tiebreaker so pages never repeat or skip rows.
+- **Source Monitor** — add, edit and remove sources with URL normalisation and duplicate detection (`409` for duplicates), category, check interval, enable/disable, and a manual “Check now” action that runs against the simulated generator.
+- **Brief Builder** — a sectioned editor (executive summary, key findings linked to evidence, evidence references, timeline, open questions, analyst notes, conclusions) with debounced autosave, optimistic-concurrency conflict recovery, and a printable preview.
+- **Command Palette** — `Ctrl/⌘+K` or `/` for fuzzy search across commands, navigation, projects and findings.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Browser["Browser — React 19 SPA"]
+    UI["Pages and features"]
+    Query["TanStack Query cache"]
+    Store["Zustand UI store"]
+    UI --> Query
+    UI --> Store
+  end
+
+  subgraph Server["Node 22 / Express 4 (single process)"]
+    App["app.ts — middleware and routers"]
+    Routes["projects · findings · sources · briefs · activity · stats"]
+    Validate["zod validation + query builder"]
+    Monitor["sim/monitor.ts — simulated feed"]
+    App --> Routes --> Validate
+  end
+
+  DB[("PostgreSQL")]
+  Store --> UI
+  Query -->|"REST /api/*"| App
+  Validate -->|"parameterised SQL"| DB
+  Monitor -->|"generated findings"| DB
+  App -->|"serves built SPA"| Browser
+```
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the data model, request flow and design notes.
+
+### Request flow
+
+1. A React page reads data through TanStack Query, which calls the Express API under `/api/*`.
+2. `server/src/app.ts` builds the Express app; routers parse input with zod and delegate list filtering to a pure query builder (`server/src/routes/findings-query.ts`).
+3. SQL runs through `pg` with parameterised values. Filter values are never interpolated, and sort columns, sort direction and archive modes come from allowlists. A unique `f.id` tiebreaker is appended to every `ORDER BY`.
+4. Brief updates send `base_updated_at`. If the row changed since the client loaded it, the API returns `409 { code: 'conflict', server }` and the client can recover instead of overwriting someone else's edit.
+5. The simulated monitor (`server/src/sim/monitor.ts`) periodically inserts generated findings; the UI labels them as simulated.
+
+### Engineering decisions
+
+- **One Express process** serves both the built SPA and the API, which keeps local development and single-node deployment simple for a single-user tool.
+- **zod at the boundary** parses every request body and query parameter, so invalid input is rejected before it reaches SQL.
+- **A pure, unit-tested query builder** keeps filtering, sorting and pagination logic out of the route handlers and testable without a database.
+- **Migrations in lexical order** are applied by `server/src/db/migrate.ts` and tracked in `schema_migrations`; an empty database is seeded on first start when `SEED_ON_EMPTY=true`.
+- **Guarded integration tests**: the integration suite truncates application tables before each test and refuses to run unless the database name contains a test marker such as `_test`.
+- **The DB pool retries transient connection errors**, which helps with managed/free-tier PostgreSQL cold starts.
+- **Honest simulated data**: rather than implying a live ingestion pipeline, the feed is synthetic and labelled in the UI and in this README.
+
+## Project structure
+
+```text
+signaldesk/
+├── client/                       # React SPA (src/, components, pages, hooks, tests)
+├── server/
+│   ├── src/
+│   │   ├── app.ts                # Express app (middleware + routers)
+│   │   ├── index.ts              # startup: bind checks, migrations, seeding, shutdown
+│   │   ├── config.ts             # environment configuration + bind-host guard
+│   │   ├── db/                   # pool, migrate.ts, SQL migrations, seed
+│   │   ├── routes/               # projects, findings, sources, briefs, activity, stats
+│   │   ├── sim/                  # simulated monitor + templates
+│   │   └── __tests__/            # PostgreSQL integration tests
+│   └── ...
+├── docs/
+│   ├── ARCHITECTURE.md
+│   └── screenshots/
+├── docker-compose.yml            # PostgreSQL 16 for local development
+├── .env.example
+└── .github/workflows/ci.yml
+```
+
+## Quick start
+
+Requirements: Node 22.12+ (required by the Vitest 5 toolchain), npm, and PostgreSQL 16+ (a Docker Compose file is included for the database).
 
 ```bash
 # 1. Install
 npm ci
 
-# 2. Database (Docker required if you don't already have Postgres)
+# 2. Start PostgreSQL (if you do not already have one)
 docker compose up -d db
 
 # 3. Environment (defaults match docker-compose)
 cp .env.example .env
 
-# 4. Run API (:4000) + client dev server (:5173, proxies /api)
+# 4. Run API (:4000) and client dev server (:5173, proxies /api)
 npm run dev
 ```
 
-Open http://localhost:5173 — an empty database is seeded automatically with the fictional sample world.
+Open `http://localhost:5173`. An empty database is seeded automatically with the fictional sample world.
 
 ### Production-style build
 
@@ -44,77 +130,80 @@ npm run build     # tsc server -> server/dist, vite client -> dist/client
 npm start         # node server/dist/index.js (serves SPA + API on HOST:PORT)
 ```
 
-## Tests and checks
+## Configuration
+
+Environment variables are read at startup (see `.env.example`):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | — | PostgreSQL connection string (required) |
+| `PORT` | `4000` | HTTP port |
+| `HOST` | `127.0.0.1` | Bind interface. Non-loopback values are refused unless `ALLOW_UNAUTHENTICATED_BIND=true` |
+| `ALLOW_UNAUTHENTICATED_BIND` | `false` | Explicit acknowledgement that the unauthenticated app will listen on a routable interface |
+| `SIMULATE_LATENCY_MS` | `0` | Artificial latency added to every `/api` response for slow-network QA |
+| `SEED_ON_EMPTY` | `true` | Seed the fictional sample world when the database is empty |
+
+## API overview
+
+| Area | Routes |
+| --- | --- |
+| Health | `GET /api/health` → `{ ok, db, sim }` |
+| Projects | `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/:id` |
+| Findings | `GET /api/findings` (filters, search, sort, pagination), `GET /api/findings/:id`, `POST /api/findings`, `PATCH /api/findings/:id`, `DELETE /api/findings/:id` |
+| Sources | `GET/POST /api/sources`, `GET/PATCH/DELETE /api/sources/:id`, `POST /api/sources/:id/check` |
+| Briefs | `GET/POST /api/briefs`, `GET/PATCH/DELETE /api/briefs/:id` (PATCH accepts `base_updated_at`) |
+| Activity | `GET /api/activity` |
+| Stats | `GET /api/stats` |
+| Frontend | Non-`/api` routes serve the built SPA when `dist/client` exists |
+
+## Testing
 
 ```bash
-npm test                # unit tests; DB integration tests are skipped without TEST_DATABASE_URL
-npm run test:integration # requires TEST_DATABASE_URL pointing at a disposable database
-npm run typecheck       # strict TypeScript for client + server
-npm run build           # compile server + bundle client
+npm test                  # unit tests; DB integration tests are skipped without TEST_DATABASE_URL
+npm run test:integration  # requires TEST_DATABASE_URL pointing at a disposable database
+npm run typecheck         # strict TypeScript for client + server
+npm run build             # compile server + bundle client
 ```
 
-- **Unit tests** cover query-builder parameterization/sort whitelisting/stable ordering, validation helpers, fuzzy search, and formatting.
-- **Integration tests** (`server/src/__tests__/api.integration.test.ts`) run the real Express app against a real PostgreSQL database: migrations, health, validation errors, duplicate-source detection, tie-broken pagination, finding archive lifecycle, and brief optimistic-concurrency conflicts.
-- CI (`.github/workflows/ci.yml`) runs all of the above on every push/PR with a PostgreSQL 16 service container.
+- **Unit tests** (7 files, 34 passed, 9 skipped in the recorded local run) cover the query builder's parameterisation, sort whitelisting and stable ordering, validation helpers, fuzzy search, formatting, configuration and the test-database guard.
+- **Integration tests** (`server/src/__tests__/api.integration.test.ts`, `seed.integration.test.ts`; 2 files, 9 passed) run the real Express app against a real PostgreSQL database: migrations, health, validation errors, duplicate-source detection, tie-broken pagination, finding archive lifecycle, seeding, and brief optimistic-concurrency conflicts.
+- **CI** (`.github/workflows/ci.yml`) runs unit and integration tests, typecheck, production build and `npm audit --omit=dev` with a PostgreSQL 16 service container.
 
 To run integration tests locally against a scratch database:
 
 ```bash
-# Using the bundled docker-compose database (adds a scratch test DB next to `signaldesk`)
 docker compose up -d db
 docker compose exec db createdb -U signaldesk signaldesk_test
 export TEST_DATABASE_URL=postgresql://signaldesk:signaldesk@localhost:5432/signaldesk_test
 npm run test:integration
 ```
 
-If you use your own PostgreSQL instance, point `TEST_DATABASE_URL` at a disposable database with `_test` in its name.
+If you use your own PostgreSQL instance, point `TEST_DATABASE_URL` at a disposable database with `_test` in its name. The integration suite truncates application tables before each test — **never point it at a database whose data you care about.**
 
-The integration suite truncates application tables before each test — **never point it at a database whose data you care about.** As a safeguard, the suite refuses to start unless the database name includes a test marker such as `_test` (e.g. `signaldesk_test`).
-
-## Features
-
-- **Command Center** — KPI tiles with sparklines, 14-day findings trend, category breakdown, priority alerts, activity timeline, project overview.
-- **Projects** — create/edit/delete with tags, status & priority, source assignment; Overview / Findings / Briefs / Sources tabs. Deleting a project keeps its findings and briefs (unassigned).
-- **Evidence Inbox** — debounced search + filters synced to the URL; paginated table (cards on mobile); J/K/Enter/X/M/R keyboard triage; detail drawer with inline project assignment, priority, review/archive (with undo), and source link. Pagination ordering is deterministic (primary key tiebreaker) so pages never repeat or skip rows.
-- **Source Monitor** — add/edit/remove sources with URL normalization + duplicate detection (409), category, check interval, enable/disable, and manual “Check now” against the **simulated** generator.
-- **Brief Builder** — sectioned editor (exec summary, key findings linked to evidence, evidence refs, timeline, open questions, analyst notes, conclusions); debounced autosave; optimistic-concurrency conflict recovery; printable preview.
-- **Command Palette** — `Ctrl/⌘+K` or `/` fuzzy search across commands, navigation, projects, and findings.
-
-## Architecture notes
-
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the data model, request flow, and design decisions.
-
-- `server/src/db/migrate.ts` applies SQL migrations in lexical order (tracked in `schema_migrations`).
-- `server/src/sim/monitor.ts` is the simulated monitor; `sim/templates.ts` holds per-category content pools.
-- Findings filtering lives in a pure, unit-tested builder (`routes/findings-query.ts`) — all values parameterized, sort/order/archived modes whitelisted, unique `f.id` tiebreaker appended to `ORDER BY`.
-- Brief updates accept `base_updated_at`; mismatched writes return `409 { code: 'conflict', server }`.
-- The DB pool retries transient connection errors (free-tier Postgres cold starts).
-- `server/src/app.ts` builds the Express app; `server/src/index.ts` handles startup, binding checks, migrations, seeding, and graceful shutdown.
-- `SIMULATE_LATENCY_MS=800 npm run dev` adds artificial API latency for slow-network QA.
-
-## Environment variables
-
-| Variable                      | Default     | Purpose                                                                                     |
-| ----------------------------- | ----------- | ------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`                | —           | PostgreSQL connection string (required)                                                     |
-| `PORT`                        | `4000`      | HTTP port                                                                                   |
-| `HOST`                        | `127.0.0.1` | Bind interface. Non-loopback values are refused unless `ALLOW_UNAUTHENTICATED_BIND=true`    |
-| `ALLOW_UNAUTHENTICATED_BIND`  | `false`     | Explicit acknowledgement that the unauthenticated app will listen on a routable interface  |
-| `SIMULATE_LATENCY_MS`         | `0`         | Artificial API latency for QA                                                              |
-| `SEED_ON_EMPTY`               | `true`      | Seed the fictional sample world when the database is empty                                  |
-
-## Dependency and security posture
-
-- `npm audit` (production and dev) reports **0 known vulnerabilities** at the time of the remediation pass; `package-lock.json` is committed and pinned. Re-run `npm audit` before deployment.
-- Security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`), `x-powered-by` disabled, JSON body limit 1 MB, zod validation on writes, parameterized SQL, and a bind-host guard are in place.
-- **Not implemented (by design for this demo):** authentication/authorization, per-user data isolation, CSRF tokens (no cookies/sessions), rate limiting, and audit logging beyond the in-app activity feed. Do not expose the API publicly without an authenticating proxy or adding those controls.
+Earlier local runs recorded: `npm test` → 7 files, 34 passed, 9 skipped; `npm run typecheck` and `npm run build` passed (the client bundle is roughly 830 kB); `npm audit` reported 0 vulnerabilities for production and dev dependencies at that time. Re-run `npm audit` before deploying.
 
 ## Deployment notes
 
-1. Provision Postgres and set `DATABASE_URL` (and `PORT` if the platform requires it).
+1. Provision PostgreSQL and set `DATABASE_URL` (and `PORT` if the platform requires it).
 2. Build with `npm ci && npm run build`; start with `npm start`.
 3. Because the app has no authentication layer, either keep it on a private network/loopback, or terminate authentication at a reverse proxy and set `HOST=0.0.0.0` plus `ALLOW_UNAUTHENTICATED_BIND=true`.
-4. On managed Postgres that requires TLS, the pool enables TLS automatically for `render.com` hosts. For other TLS-only providers, append `?sslmode=require` to `DATABASE_URL` and review certificate settings.
+4. The pool enables TLS automatically for `render.com` hosts; for other TLS-only providers append `?sslmode=require` (or your provider's required settings) to `DATABASE_URL`.
+
+## Limitations
+
+- **Not implemented (by design for this demo):** authentication/authorisation, per-user data isolation, CSRF tokens (there are no cookies or sessions), rate limiting, and audit logging beyond the in-app activity feed.
+- **Simulated monitoring only.** There is no live source ingestion, scheduling against real feeds, or outbound fetching. Source URLs are stored as metadata.
+- **Single process.** The monitor runs inside the API process, so running several API instances would start several monitors. It is intended for one local process.
+- **TLS handling for managed PostgreSQL** disables certificate verification for `render.com` hostnames rather than pinning a CA; for TLS-only providers outside that path, certificate validation depends on the connection string and driver defaults. Review certificate settings before using a managed database in production.
+- **Migrations are plain SQL files applied in lexical order**; there is no down-migration or schema-diff tooling.
+
+## Future improvements
+
+- Real source adapters (RSS, sitemaps, APIs) behind the existing simulated-monitor interface, with per-adapter rate limits and failure isolation.
+- Authentication plus per-user or per-team data ownership, and moving the monitor into a separate worker for multi-instance deployments.
+- Proper CA-based TLS configuration for managed PostgreSQL and a documented production topology.
+- Full-text search in PostgreSQL for fuzzy search over large finding volumes.
+- Brief export formats beyond print (Markdown, PDF) and shareable read-only brief links.
 
 ## Screenshots
 
@@ -127,3 +216,7 @@ Captured from the running app against the fictional seed database (`docs/screens
 | ![Evidence Inbox](docs/screenshots/evidence-inbox.png) | ![Source Monitor](docs/screenshots/source-monitor.png) |
 
 The status bar reads “SIMULATED FEED” because the monitoring engine is synthetic; the seeded demo data is fictional.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).
