@@ -137,11 +137,42 @@ Environment variables are read at startup (see `.env.example`):
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | — | PostgreSQL connection string (required) |
+| `DATABASE_SSL_CA` | - | Optional PEM-encoded CA certificate(s) trusted for remote PostgreSQL TLS; set at most one of this and `DATABASE_SSL_CA_FILE` |
+| `DATABASE_SSL_CA_FILE` | - | Optional path to a PEM CA certificate file trusted for remote PostgreSQL TLS |
 | `PORT` | `4000` | HTTP port |
 | `HOST` | `127.0.0.1` | Bind interface. Non-loopback values are refused unless `ALLOW_UNAUTHENTICATED_BIND=true` |
 | `ALLOW_UNAUTHENTICATED_BIND` | `false` | Explicit acknowledgement that the unauthenticated app will listen on a routable interface |
 | `SIMULATE_LATENCY_MS` | `0` | Artificial latency added to every `/api` response for slow-network QA |
 | `SEED_ON_EMPTY` | `true` | Seed the fictional sample world when the database is empty |
+
+### Database TLS
+
+The pool's TLS policy is implemented in `server/src/db/tls.ts` and applied to every PostgreSQL connection (the app uses the single pool in `server/src/db/pool.ts`):
+
+| Host in `DATABASE_URL` | TLS behaviour |
+| --- | --- |
+| `localhost`, `127.0.0.1`, `[::1]` (exact loopback hosts) | Plaintext (`ssl: false`), matching the Docker Compose database, which does not enable TLS |
+| Any other host, including `*.render.com` and IP addresses | TLS required, with certificate-chain and hostname verification |
+
+- **The decision is based on the parsed hostname**, never on a substring match. Hosts such as `render.com.attacker.example`, `127.0.0.2` or any non-loopback IP are treated as remote and verified.
+- **Optional private CA.** If your provider's certificate is signed by a private CA, set `DATABASE_SSL_CA` to the PEM text or `DATABASE_SSL_CA_FILE` to a PEM file path (not both). The CA adds trust; chain and hostname verification stay enabled.
+- **Do not put TLS settings in `DATABASE_URL`.** Query parameters `sslmode`, `ssl`, `sslrootcert`, `sslcert`, `sslkey`, `sslnegotiation` and `uselibpqcompat` are rejected at startup. `node-postgres` merges connection-string parameters over the pool's explicit `ssl` option, so allowing them would let a URL silently override or weaken the policy. `PGSSLMODE` is ignored as well because the pool always passes an explicit `ssl` option.
+- **Clear startup errors.** Missing or malformed `DATABASE_URL`, non-PostgreSQL schemes, a missing host, TLS query parameters and invalid/unreadable CA settings all fail at startup with a sanitised message (no credentials or URL are echoed).
+
+Local development keeps the `.env.example` default `postgresql://signaldesk:signaldesk@localhost:5432/signaldesk` and needs no TLS variables.
+
+For remote or managed PostgreSQL, use the provider's standard connection URL without TLS query parameters, and add a CA only if the provider's certificate is not publicly trusted:
+
+```bash
+export DATABASE_URL=postgresql://user:password@db.example.com:5432/signaldesk
+export DATABASE_SSL_CA_FILE=/etc/ssl/certs/provider-ca.pem   # optional
+```
+
+**Upgrading an existing deployment:**
+
+1. If `DATABASE_URL` ends with a TLS query parameter such as `?sslmode=require` (or `?ssl=true`, `?sslmode=verify-full`, ...), remove it - verified TLS is now the default for every non-loopback host. Non-TLS parameters such as `application_name` can stay.
+2. Remove any reliance on `PGSSLMODE`; the pool's explicit policy takes precedence.
+3. Connections to `render.com` hosts are no longer exempt from certificate verification. If the database certificate is signed by a private CA, set `DATABASE_SSL_CA` or `DATABASE_SSL_CA_FILE` to that CA so verification can succeed.
 
 ## API overview
 
@@ -165,7 +196,7 @@ npm run typecheck         # strict TypeScript for client + server
 npm run build             # compile server + bundle client
 ```
 
-- **Unit tests** (7 files, 34 passed, 9 skipped in the recorded local run) cover the query builder's parameterisation, sort whitelisting and stable ordering, validation helpers, fuzzy search, formatting, configuration and the test-database guard.
+- **Unit tests** (8 files, 97 passed, 9 skipped in the recorded local run) cover the query builder's parameterisation, sort whitelisting and stable ordering, validation helpers, fuzzy search, formatting, configuration, the test-database guard and the database TLS policy (`server/src/db/tls.test.ts`).
 - **Integration tests** (`server/src/__tests__/api.integration.test.ts`, `seed.integration.test.ts`; 2 files, 9 passed) run the real Express app against a real PostgreSQL database: migrations, health, validation errors, duplicate-source detection, tie-broken pagination, finding archive lifecycle, seeding, and brief optimistic-concurrency conflicts.
 - **CI** (`.github/workflows/ci.yml`) runs unit and integration tests, typecheck, production build and `npm audit --omit=dev` with a PostgreSQL 16 service container.
 
@@ -180,28 +211,28 @@ npm run test:integration
 
 If you use your own PostgreSQL instance, point `TEST_DATABASE_URL` at a disposable database with `_test` in its name. The integration suite truncates application tables before each test — **never point it at a database whose data you care about.**
 
-Earlier local runs recorded: `npm test` → 7 files, 34 passed, 9 skipped; `npm run typecheck` and `npm run build` passed (the client bundle is roughly 830 kB); `npm audit` reported 0 vulnerabilities for production and dev dependencies at that time. Re-run `npm audit` before deploying.
+Earlier local runs recorded: `npm test` → 8 files, 97 passed, 9 skipped; `npm run typecheck` and `npm run build` passed (the client bundle is roughly 830 kB); `npm audit --omit=dev` reported 0 vulnerabilities at that time. Re-run `npm audit` before deploying.
 
 ## Deployment notes
 
 1. Provision PostgreSQL and set `DATABASE_URL` (and `PORT` if the platform requires it).
 2. Build with `npm ci && npm run build`; start with `npm start`.
 3. Because the app has no authentication layer, either keep it on a private network/loopback, or terminate authentication at a reverse proxy and set `HOST=0.0.0.0` plus `ALLOW_UNAUTHENTICATED_BIND=true`.
-4. The pool enables TLS automatically for `render.com` hosts; for other TLS-only providers append `?sslmode=require` (or your provider's required settings) to `DATABASE_URL`.
+4. Database TLS is automatic: loopback hosts connect without TLS, and every other host requires TLS with certificate-chain and hostname verification. Remove any `sslmode`-style TLS parameters from `DATABASE_URL` and set `DATABASE_SSL_CA` or `DATABASE_SSL_CA_FILE` if a private CA is required (see [Database TLS](#database-tls)).
 
 ## Limitations
 
 - **Not implemented (by design for this demo):** authentication/authorisation, per-user data isolation, CSRF tokens (there are no cookies or sessions), rate limiting, and audit logging beyond the in-app activity feed.
 - **Simulated monitoring only.** There is no live source ingestion, scheduling against real feeds, or outbound fetching. Source URLs are stored as metadata.
 - **Single process.** The monitor runs inside the API process, so running several API instances would start several monitors. It is intended for one local process.
-- **TLS handling for managed PostgreSQL** disables certificate verification for `render.com` hostnames rather than pinning a CA; for TLS-only providers outside that path, certificate validation depends on the connection string and driver defaults. Review certificate settings before using a managed database in production.
+- **Database TLS policy is fixed:** loopback hosts (`localhost`, `127.0.0.1`, `::1`) always connect without TLS, so a local PostgreSQL server that requires `hostssl` is not supported; remote hosts always verify the certificate chain and hostname, and TLS query parameters in `DATABASE_URL` are rejected rather than interpreted. Tests verify TLS against a local PostgreSQL server with a private CA; live managed-provider endpoints are not exercised by the test suite, so a provider-specific private CA may need to be supplied via `DATABASE_SSL_CA_FILE`.
 - **Migrations are plain SQL files applied in lexical order**; there is no down-migration or schema-diff tooling.
 
 ## Future improvements
 
 - Real source adapters (RSS, sitemaps, APIs) behind the existing simulated-monitor interface, with per-adapter rate limits and failure isolation.
 - Authentication plus per-user or per-team data ownership, and moving the monitor into a separate worker for multi-instance deployments.
-- Proper CA-based TLS configuration for managed PostgreSQL and a documented production topology.
+- Per-host TLS overrides (for example verified TLS to a TLS-only loopback server) and a documented production topology.
 - Full-text search in PostgreSQL for fuzzy search over large finding volumes.
 - Brief export formats beyond print (Markdown, PDF) and shareable read-only brief links.
 

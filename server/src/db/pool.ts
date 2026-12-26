@@ -1,24 +1,19 @@
 import pg from 'pg'
 import { config } from '../config.js'
+import { resolveDatabaseConnection } from './tls.js'
 
-if (!config.databaseUrl) {
-  console.error('[db] DATABASE_URL is not set. Copy .env.example to .env or configure the environment.')
-}
-
-let urlHost = ''
-try {
-  urlHost = new URL(config.databaseUrl).hostname
-} catch {
-  /* invalid URL — pool construction will surface a clear error */
-}
+const db = resolveDatabaseConnection(config.databaseUrl)
 
 export const pool = new pg.Pool({
-  connectionString: config.databaseUrl,
+  connectionString: db.connectionString,
+  // Always explicit: loopback dev databases use plaintext; remote hosts verify
+  // the certificate chain and hostname. Never left undefined, so PGSSLMODE
+  // cannot weaken or change the policy, and TLS query parameters are rejected
+  // by resolveDatabaseConnection.
+  ssl: db.ssl,
   max: 10,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 20_000,
-  // Render-managed Postgres requires TLS. Local postgres does not offer it by default.
-  ssl: urlHost.includes('render.com') ? { rejectUnauthorized: false } : undefined,
 })
 
 pool.on('error', (err) => {
